@@ -30,7 +30,7 @@ class CLIPTextEncoder(nn.Module):
         model, _ = clip.load(arch, device="cpu")
         model = model.float()
         self.transformer = model.transformer
-        self.pos = model.positional_embedding
+        # (positional embedding set below, truncated)
         self.ln_final = model.ln_final
         self.text_projection = model.text_projection
         self.dtok = model.token_embedding.weight.shape[1]
@@ -42,8 +42,15 @@ class CLIPTextEncoder(nn.Module):
         with torch.no_grad():
             emb = model.token_embedding(tok)
             self.register_buffer("hand_feats", model.encode_text(hand).float())
+        # The text transformer is causal, so tokens after EOT never affect the EOT output.
+        # Truncate the 77-token context to the longest prompt (exact, ~5x less memory).
+        L = int(tok.argmax(-1).max()) + 1
+        self.pos = nn.Parameter(model.positional_embedding[:L].detach().clone())
+        for blk in self.transformer.resblocks:
+            if blk.attn_mask is not None:
+                blk.attn_mask = blk.attn_mask[:L, :L].clone()
         self.register_buffer("prefix", emb[:, :1].clone())
-        self.register_buffer("suffix", emb[:, 1 + n_ctx:].clone())
+        self.register_buffer("suffix", emb[:, 1 + n_ctx:L].clone())
         self.register_buffer("eot", tok.argmax(-1))
         for p in self.parameters():
             p.requires_grad_(False)
